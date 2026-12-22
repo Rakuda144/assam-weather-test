@@ -827,24 +827,17 @@
 
     function getChartSteps() {
       const fcst = state.forecasts[state.mode];
-      if (!fcst || !fcst.steps.length) return [];
-      const today = todayIstStr();
-      const nowMs = Date.now() - 45 * 60 * 1000;
+      if (!fcst) return [];
+      // Only the selected day's hours, midnight to midnight.
+      return fcst.steps.filter((s) => s.date === state.selectedDate);
+    }
 
-      if (state.selectedDate === today) {
-        // Show upcoming 24h window from current time (Google Weather behavior)
-        const upcoming = fcst.steps.filter((s) => Date.parse(s.iso_ist) >= nowMs);
-        if (upcoming.length >= 2) {
-          const spanHrs = state.mode === "6hr" ? 48 : 24;
-          const endMs = Date.parse(upcoming[0].iso_ist) + spanHrs * 3600 * 1000;
-          const sliced = upcoming.filter((s) => Date.parse(s.iso_ist) <= endMs);
-          return sliced.length >= 2 ? sliced : upcoming.slice(0, 8);
-        }
-      }
-
-      const daySteps = fcst.steps.filter((s) => s.date === state.selectedDate);
-      if (daySteps.length >= 2) return daySteps;
-      return fcst.steps.slice(0, 8);
+    // The point shown at the top by default: the one nearest to now for today, else the first.
+    function defaultStep(steps) {
+      if (!steps.length) return null;
+      if (steps[0].date !== todayIstStr()) return steps[0];
+      const gap = (s) => Math.abs(Date.parse(s.iso_ist) - Date.now());
+      return steps.reduce((best, s) => (gap(s) < gap(best) ? s : best));
     }
 
     // --- Map ---
@@ -898,7 +891,7 @@
       if (!popup || state.loc !== loc) return;
       if (!ok) return popup.setContent("Could not load the weather. Try again.");
 
-      const step = getChartSteps()[0];
+      const step = defaultStep(getChartSteps());
       const src = getDaySummarySource();
       const temps = src ? getDaySteps(src, todayIstStr()).map((s) => s.temp_c).filter((v) => v != null) : [];
       popup.setContent(`<strong>${esc(loc.label)}</strong><br>`
@@ -961,7 +954,7 @@
 
       renderAlertStrip();
       const steps = getChartSteps();
-      const activeStep = steps.find((s) => s.iso_ist === state.selectedStepIso) || steps[0] || null;
+      const activeStep = steps.find((s) => s.iso_ist === state.selectedStepIso) || defaultStep(steps);
 
       renderHero(activeStep);
       renderChart(steps, activeStep);
@@ -1218,8 +1211,9 @@
 
           // If current mode (e.g. 1hr) doesn't cover the picked future day, switch cleanly to 3hr
           const curFcst = state.forecasts[state.mode];
-          const hasDay = curFcst && curFcst.steps.filter((s) => s.date === picked).length >= 2;
-          if (!hasDay && state.mode === "1hr") {
+          // The 1-hr feed can end partway through a day; use 3-hr unless it reaches that night.
+          const hasDay = curFcst && curFcst.steps.some((s) => s.date === picked && s.hour >= 23);
+          if (!hasDay && state.mode === "1hr" && picked !== todayIstStr()) {
             await ensureMode("3hr");
             if (state.forecasts["3hr"]) state.mode = "3hr";
           }
