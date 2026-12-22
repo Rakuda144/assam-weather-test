@@ -800,8 +800,21 @@
       return state.forecasts["3hr"] || state.forecasts["1hr"] || state.forecasts["6hr"] || null;
     }
 
+    // If the 1-hr feed is a newer run, show its values in the 3-hr and 6-hr views at matching times.
+    // Rain keeps the original value because it covers a longer interval.
+    function withNewerValues(fcst) {
+      const hourly = state.forecasts["1hr"];
+      if (!fcst || !hourly || hourly.is_imd !== fcst.is_imd || !(runKey(hourly) > runKey(fcst))) return fcst;
+      const byTime = new Map(hourly.steps.map((s) => [s.iso_ist, s]));
+      const steps = fcst.steps.map((s) => {
+        const n = byTime.get(s.iso_ist);
+        return n && n.temp_c != null ? { ...n, rain_mm: s.rain_mm } : s;
+      });
+      return { ...fcst, steps };
+    }
+
     function getChartSteps() {
-      const fcst = state.forecasts[state.mode];
+      const fcst = withNewerValues(state.forecasts[state.mode]);
       if (!fcst || !fcst.steps.length) return [];
       const today = todayIstStr();
       const nowMs = Date.now() - 45 * 60 * 1000;
@@ -1102,7 +1115,7 @@
       const dot = fcst?.is_imd ? `<span class="dot-imd"></span>` : `<span class="dot-fb"></span>`;
       const isOlder = fcst && Object.values(state.forecasts)
         .some((f) => f.is_imd === fcst.is_imd && runKey(f) > runKey(fcst));
-      const older = isOlder ? `<strong>Older forecast than other views</strong>` : "";
+      const older = isOlder ? `<strong>Older forecast for some times or values</strong>` : "";
       $("sourceTag").innerHTML = fcst
         ? `${dot}<span>${esc(fcst.source)} · Grid (${fcst.grid_lat}, ${fcst.grid_lon}) · Run ${esc(fcst.model_run_ist)}</span>${older}`
         : `<span>IMD MausamGram &amp; WIS 2.0</span>`;
@@ -1121,7 +1134,7 @@
       }
       $("obsGrid").innerHTML = boxes.join("");
 
-      const allSteps = fcst?.steps || steps;
+      const allSteps = withNewerValues(fcst)?.steps || steps;
       const today = todayIstStr();
       const upcoming = allSteps.filter((s) => s.date >= today);
       const list = upcoming.length ? upcoming : allSteps;
