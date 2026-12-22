@@ -833,8 +833,15 @@
     function getChartSteps() {
       const fcst = state.forecasts[state.mode];
       if (!fcst) return [];
-      // Only the selected day's hours. For today, hours that have already passed are left out.
-      return fcst.steps.filter((s) => s.date === state.selectedDate && !isPast(s));
+      // Today: the next 24 hours from now, running into tomorrow. Other days: that day only.
+      if (state.selectedDate === todayIstStr()) {
+        const upcoming = fcst.steps.filter((s) => !isPast(s));
+        if (!upcoming.length) return [];
+        const spanHrs = state.mode === "6hr" ? 48 : 24;
+        const endMs = Date.parse(upcoming[0].iso_ist) + spanHrs * 3600 * 1000;
+        return upcoming.filter((s) => Date.parse(s.iso_ist) <= endMs);
+      }
+      return fcst.steps.filter((s) => s.date === state.selectedDate);
     }
 
     // The point shown at the top by default: the one nearest to now for today, else the first.
@@ -1059,7 +1066,7 @@
           lineD += ` C ${cx} ${pts[i - 1].y.toFixed(1)}, ${cx} ${pts[i].y.toFixed(1)}, ${pts[i].x.toFixed(1)} ${pts[i].y.toFixed(1)}`;
         }
         const areaD = `${lineD} L ${pts[pts.length - 1].x.toFixed(1)} ${botY + 8} L ${pts[0].x.toFixed(1)} ${botY + 8} Z`;
-        const labelIdx = pickLabelIndices(pts.length, 8);
+        const labelIdx = pickLabelIndices(pts.length, 9);
 
         svg = `
           <svg class="chart-svg" viewBox="0 0 ${W} ${H}">
