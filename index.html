@@ -10,6 +10,10 @@
     .map-card { margin: 6px 0 12px; }
     #map { height: 340px; border: 1px solid var(--border); border-radius: 12px; position: relative; z-index: 0; isolation: isolate; }
     .map-note { font-size: 0.76rem; color: var(--muted); margin-top: 6px; }
+    .district-grid { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+    .district-chip { background: transparent; border: 1px solid var(--border); color: var(--text); border-radius: 999px; padding: 6px 11px; font-size: 0.8rem; cursor: pointer; }
+    .district-chip.active { background: var(--surface-hover); border-color: var(--link); color: var(--link); }
+    .leaflet-popup-content { color: #1f2937; line-height: 1.45; }
     :root {
       --page-bg: #171717;
       --surface: #202124;
@@ -570,6 +574,7 @@
     <div id="mapCard" class="map-card">
       <div id="map" aria-label="Map for choosing a location"></div>
       <div id="mapNote" class="map-note">Tap the map to see the weather for that spot.</div>
+      <div id="districtGrid" class="district-grid" aria-label="Assam districts"></div>
     </div>
 
     <!-- Footer -->
@@ -748,7 +753,10 @@
       el.classList.add("show");
     }
 
+    let loadSeq = 0;
+
     async function loadWeather(nocache = false) {
+      const seq = ++loadSeq;
       setNote("Fetching live IMD data...");
       const params = new URLSearchParams({
         lat: state.loc.lat,
@@ -760,6 +768,7 @@
       try {
         const resp = await fetch(`/api/weather?${params}`);
         const data = await resp.json();
+        if (seq !== loadSeq) return false;
         if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
 
         state.core = data;
@@ -769,9 +778,12 @@
         state.selectedStepIso = null;
         setNote("");
         renderAll();
+        return true;
       } catch (err) {
+        if (seq !== loadSeq) return false;
         setNote(`Error loading IMD data: ${err.message}`);
         $("chartBox").innerHTML = `<div class="empty-msg">Could not fetch weather data. Try refreshing.</div>`;
+        return false;
       }
     }
 
@@ -839,7 +851,12 @@
     let map = null, pin = null, cell = null, shownLoc = "", pickSeq = 0;
 
     function initMap() {
-      if (typeof L === "undefined") { $("mapCard").style.display = "none"; return; }
+      renderDistrictGrid();
+      if (typeof L === "undefined") {
+        $("map").style.display = "none";
+        $("mapNote").textContent = "The map could not load. Choose a district below.";
+        return;
+      }
       map = L.map("map", { scrollWheelZoom: false }).setView([state.loc.lat, state.loc.lon], 11);
       L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
         maxZoom: 19,
@@ -847,6 +864,46 @@
       }).addTo(map);
       L.control.scale({ imperial: false }).addTo(map);
       map.on("click", (e) => pickPoint(e.latlng.lat, e.latlng.lng));
+
+      // One dot per district headquarters.
+      for (const d of ASSAM_DISTRICTS) {
+        L.circleMarker([d.lat, d.lon], { radius: 6, color: "#fff", weight: 1.5, fillColor: "#ea8600", fillOpacity: 1, bubblingMouseEvents: false })
+          .bindTooltip(d.name)
+          .on("click", () => pickDistrict(d))
+          .addTo(map);
+      }
+      map.fitBounds(ASSAM_DISTRICTS.map((d) => [d.lat, d.lon]), { padding: [16, 16] });
+      shownLoc = [state.loc.lat, state.loc.lon].join(",");
+    }
+
+    function renderDistrictGrid() {
+      $("districtGrid").innerHTML = ASSAM_DISTRICTS.map((d, i) =>
+        `<button class="district-chip" data-i="${i}">${esc(d.name)}</button>`).join("");
+      $("districtGrid").querySelectorAll(".district-chip").forEach((btn) => {
+        btn.addEventListener("click", () => pickDistrict(ASSAM_DISTRICTS[btn.dataset.i]));
+      });
+    }
+
+    function pickDistrict(d) {
+      pickSeq++; // cancel any map tap still being looked up
+      showWeatherFor({ label: `${d.name}, Assam`, lat: d.lat, lon: d.lon });
+    }
+
+    // Load a place and show its weather in a box on the map, so there is no need to scroll up.
+    async function showWeatherFor(loc) {
+      saveLoc(loc);
+      const at = [loc.lat, loc.lon];
+      const popup = map ? L.popup().setLatLng(at).setContent(`${esc(loc.label)}<br>Loading...`).openOn(map) : null;
+      const ok = await loadWeather();
+      if (!popup || state.loc !== loc) return;
+      if (!ok) return popup.setContent("Could not load the weather. Try again.");
+
+      const step = getChartSteps()[0];
+      const src = getDaySummarySource();
+      const temps = src ? getDaySteps(src, todayIstStr()).map((s) => s.temp_c).filter((v) => v != null) : [];
+      popup.setContent(`<strong>${esc(loc.label)}</strong><br>`
+        + (step ? `${fmtTemp(step.temp_c)}°${state.unit} at ${esc(step.short_time)} · ${esc(inferCondition(step, hasFogWarning(step.date)).label)}<br>` : "No forecast available<br>")
+        + (temps.length ? `Today: high ${fmtTemp(Math.max(...temps))}° / low ${fmtTemp(Math.min(...temps))}°` : ""));
     }
 
     async function pickPoint(rawLat, rawLon) {
@@ -864,11 +921,13 @@
         if (place.label) label = place.label;
       } catch {}
       if (seq !== pickSeq) return; // a later tap replaced this one
-      saveLoc({ label, lat, lon });
-      loadWeather();
+      showWeatherFor({ label, lat, lon });
     }
 
     function renderMap() {
+      document.querySelectorAll(".district-chip").forEach((b) => {
+        b.classList.toggle("active", state.loc.label === `${ASSAM_DISTRICTS[b.dataset.i].name}, Assam`);
+      });
       if (!map) return;
       const here = [state.loc.lat, state.loc.lon];
       if (!pin) pin = L.circleMarker(here, { radius: 8, color: "#fff", weight: 2, fillColor: "#1a73e8", fillOpacity: 1 }).addTo(map);
