@@ -4,7 +4,12 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Assam Weather — IMD Live &amp; Forecast</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+        integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="" />
   <style>
+    .map-card { margin: 6px 0 12px; }
+    #map { height: 340px; border: 1px solid var(--border); border-radius: 12px; position: relative; z-index: 0; isolation: isolate; }
+    .map-note { font-size: 0.76rem; color: var(--muted); margin-top: 6px; }
     :root {
       --page-bg: #171717;
       --surface: #202124;
@@ -561,6 +566,12 @@
     <!-- Bottom Day Cards -->
     <div id="daysStrip" class="days-strip"></div>
 
+    <!-- Map: tap to choose a forecast point -->
+    <div id="mapCard" class="map-card">
+      <div id="map" aria-label="Map for choosing a location"></div>
+      <div id="mapNote" class="map-note">Tap the map to see the weather for that spot.</div>
+    </div>
+
     <!-- Footer -->
     <div class="footer-bar">
       <div id="sourceTag" class="source-tag">Source: IMD MausamGram &amp; WIS 2.0</div>
@@ -574,6 +585,8 @@
     </div>
   </main>
 
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+          integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
   <script>
     // All 35 official districts of Assam with HQ coordinates
     const ASSAM_DISTRICTS = [
@@ -822,6 +835,64 @@
       return fcst.steps.slice(0, 8);
     }
 
+    // --- Map ---
+    let map = null, pin = null, cell = null, shownLoc = "", pickSeq = 0;
+
+    function initMap() {
+      if (typeof L === "undefined") { $("mapCard").style.display = "none"; return; }
+      map = L.map("map", { scrollWheelZoom: false }).setView([state.loc.lat, state.loc.lon], 11);
+      L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+        maxZoom: 19,
+        attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
+      }).addTo(map);
+      L.control.scale({ imperial: false }).addTo(map);
+      map.on("click", (e) => pickPoint(e.latlng.lat, e.latlng.lng));
+    }
+
+    async function pickPoint(rawLat, rawLon) {
+      const lat = Number(rawLat.toFixed(5));
+      const lon = Number(rawLon.toFixed(5));
+      if (lat < 24.0 || lat > 28.1 || lon < 89.6 || lon > 96.1) {
+        return setNote("Please tap a place in or around Assam.");
+      }
+      const seq = ++pickSeq;
+      setNote("Finding that place...");
+      let label = `${lat.toFixed(3)}, ${lon.toFixed(3)}`;
+      try {
+        const resp = await fetch(`/api/weather?action=reverse&lat=${lat}&lon=${lon}`);
+        const place = await resp.json();
+        if (place.label) label = place.label;
+      } catch {}
+      if (seq !== pickSeq) return; // a later tap replaced this one
+      saveLoc({ label, lat, lon });
+      loadWeather();
+    }
+
+    function renderMap() {
+      if (!map) return;
+      const here = [state.loc.lat, state.loc.lon];
+      if (!pin) pin = L.circleMarker(here, { radius: 8, color: "#fff", weight: 2, fillColor: "#1a73e8", fillOpacity: 1 }).addTo(map);
+      pin.setLatLng(here);
+
+      const key = here.join(",");
+      if (key !== shownLoc) {
+        shownLoc = key;
+        map.setView(here, map.getZoom());
+      }
+
+      // Forecasts are on a 0.125-degree grid: outline the area that shares this forecast point.
+      const f = state.forecasts[state.mode];
+      if (cell) { cell.remove(); cell = null; }
+      if (f && f.is_imd) {
+        const h = 0.0625;
+        cell = L.rectangle([[f.grid_lat - h, f.grid_lon - h], [f.grid_lat + h, f.grid_lon + h]],
+          { color: "#ea8600", weight: 1.5, fillOpacity: 0.06, interactive: false }).addTo(map);
+      }
+      $("mapNote").textContent = `Pin: ${state.loc.lat}, ${state.loc.lon}.`
+        + (cell ? " The orange box (about 12 × 14 km) shares one IMD forecast." : "")
+        + " Tap the map to choose another spot.";
+    }
+
     function renderAll() {
       // Sync pills & tabs
       document.querySelectorAll(".mode-pill").forEach((b) => b.classList.toggle("active", b.dataset.mode === state.mode));
@@ -837,6 +908,7 @@
       renderChart(steps, activeStep);
       renderDayCards();
       renderFooterAndDetails(steps);
+      renderMap();
     }
 
     function renderAlertStrip() {
@@ -1290,6 +1362,7 @@
     applyTheme(state.theme);
     $("locLabel").textContent = state.loc.label;
     renderDistrictList("");
+    initMap();
     loadWeather();
   </script>
 </body>
