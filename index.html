@@ -825,11 +825,16 @@
       return state.forecasts["3hr"] || state.forecasts["1hr"] || state.forecasts["6hr"] || null;
     }
 
+    // A point stays for 45 minutes after its time, so the current hour doesn't vanish early.
+    function isPast(s) {
+      return Date.parse(s.iso_ist) < Date.now() - 45 * 60 * 1000;
+    }
+
     function getChartSteps() {
       const fcst = state.forecasts[state.mode];
       if (!fcst) return [];
-      // Only the selected day's hours, midnight to midnight.
-      return fcst.steps.filter((s) => s.date === state.selectedDate);
+      // Only the selected day's hours. For today, hours that have already passed are left out.
+      return fcst.steps.filter((s) => s.date === state.selectedDate && !isPast(s));
     }
 
     // The point shown at the top by default: the one nearest to now for today, else the first.
@@ -1248,8 +1253,8 @@
 
       const allSteps = fcst?.steps || steps;
       const today = todayIstStr();
-      const upcoming = allSteps.filter((s) => s.date >= today);
-      const list = upcoming.length ? upcoming : allSteps;
+      const upcoming = allSteps.filter((s) => s.date >= today && !isPast(s));
+      const list = upcoming;
 
       $("tableWrap").innerHTML = `
         <table>
