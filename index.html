@@ -1018,6 +1018,25 @@
       });
     }
 
+    // IMD runs are compared by date. Fallback feeds are stamped with fetch time, so treat them as equal.
+    function runKey(f) {
+      return f.is_imd ? f.model_run_ist.slice(0, 10) : "";
+    }
+
+    // One day's points from the loaded feeds. An older run only fills times that newer runs don't cover.
+    function getDaySteps(src, date) {
+      const feeds = [src, state.forecasts["1hr"], state.forecasts["3hr"]]
+        .filter((f, i, all) => f && f.steps.length && f.is_imd === src.is_imd && all.indexOf(f) === i);
+      return feeds.flatMap((f) => {
+        const newer = feeds.filter((n) => runKey(n) > runKey(f));
+        return f.steps.filter((s) => {
+          if (s.date !== date) return false;
+          const t = Date.parse(s.iso_ist);
+          return !newer.some((n) => t >= Date.parse(n.steps[0].iso_ist) && t <= Date.parse(n.steps[n.steps.length - 1].iso_ist));
+        });
+      }).sort((a, b) => Date.parse(a.iso_ist) - Date.parse(b.iso_ist));
+    }
+
     function renderDayCards() {
       const src = getDaySummarySource();
       const strip = $("daysStrip");
@@ -1034,19 +1053,17 @@
         byDay[s.date].push(s);
       }
 
-      const entries = Object.entries(byDay).slice(0, 8);
-      strip.innerHTML = entries.map(([date, list]) => {
-        // High/low use every loaded 1-hr and 3-hr point too, so peaks between steps are not missed.
-        // Only feeds from the same provider (IMD vs fallback) are combined.
-        const extra = ["1hr", "3hr"]
-          .map((m) => state.forecasts[m])
-          .filter((f) => f && f !== src && f.is_imd === src.is_imd)
-          .flatMap((f) => f.steps.filter((s) => s.date === date));
-        const temps = [...list, ...extra].map((s) => s.temp_c).filter((v) => v != null);
+      // Skip days with no afternoon data: their "high" would only be a night or morning reading.
+      const entries = Object.entries(byDay)
+        .map(([date, list]) => [date, list, getDaySteps(src, date)])
+        .filter(([, , day]) => day.some((s) => s.hour >= 14 && s.hour <= 18))
+        .slice(0, 8);
+      strip.innerHTML = entries.map(([date, list, day]) => {
+        const temps = day.map((s) => s.temp_c).filter((v) => v != null);
         const hi = temps.length ? Math.max(...temps) : null;
         const lo = temps.length ? Math.min(...temps) : null;
         const totalRain = list.reduce((a, b) => a + (b.rain_mm || 0), 0);
-        const midday = list.find((s) => s.hour >= 11 && s.hour <= 15) || list[0];
+        const midday = day.find((s) => s.hour >= 11 && s.hour <= 15) || day[0];
         const repStep = { ...midday, rain_mm: totalRain >= 1 ? totalRain : midday.rain_mm };
         const cond = inferCondition(repStep, hasFogWarning(date));
 
@@ -1083,8 +1100,11 @@
     function renderFooterAndDetails(steps) {
       const fcst = state.forecasts[state.mode];
       const dot = fcst?.is_imd ? `<span class="dot-imd"></span>` : `<span class="dot-fb"></span>`;
+      const isOlder = fcst && Object.values(state.forecasts)
+        .some((f) => f.is_imd === fcst.is_imd && runKey(f) > runKey(fcst));
+      const older = isOlder ? `<strong>Older forecast than other views</strong>` : "";
       $("sourceTag").innerHTML = fcst
-        ? `${dot}<span>${esc(fcst.source)} · Grid (${fcst.grid_lat}, ${fcst.grid_lon}) · Run ${esc(fcst.model_run_ist)}</span>`
+        ? `${dot}<span>${esc(fcst.source)} · Grid (${fcst.grid_lat}, ${fcst.grid_lon}) · Run ${esc(fcst.model_run_ist)}</span>${older}`
         : `<span>IMD MausamGram &amp; WIS 2.0</span>`;
 
       const obs = state.core?.live_station_observation;
