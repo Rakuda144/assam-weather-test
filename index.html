@@ -1036,7 +1036,13 @@
 
       const entries = Object.entries(byDay).slice(0, 8);
       strip.innerHTML = entries.map(([date, list]) => {
-        const temps = list.map((s) => s.temp_c).filter((v) => v != null);
+        // High/low use every loaded 1-hr and 3-hr point too, so peaks between steps are not missed.
+        // Only feeds from the same provider (IMD vs fallback) are combined.
+        const extra = ["1hr", "3hr"]
+          .map((m) => state.forecasts[m])
+          .filter((f) => f && f !== src && f.is_imd === src.is_imd)
+          .flatMap((f) => f.steps.filter((s) => s.date === date));
+        const temps = [...list, ...extra].map((s) => s.temp_c).filter((v) => v != null);
         const hi = temps.length ? Math.max(...temps) : null;
         const lo = temps.length ? Math.min(...temps) : null;
         const totalRain = list.reduce((a, b) => a + (b.rain_mm || 0), 0);
