@@ -542,6 +542,8 @@ def fetch_forecast(lat: float, lon: float, mode: str = "3hr", allow_fallback: bo
             "grid_lon": lon_g,
             "model_run_ist": run_utc.astimezone(IST).strftime("%Y-%m-%d %I:%M %p IST"),
             "steps": steps,
+            # Why a newer model run was skipped (None if the latest one loaded)
+            "fallback_reason": last_err,
         }
 
     if allow_fallback:
