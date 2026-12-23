@@ -363,7 +363,7 @@
     /* Day Cards Strip */
     .days-strip {
       display: flex;
-      justify-content: center;
+      justify-content: flex-start; /* centring clipped the first tile when the row overflowed */
       gap: 8px;
       overflow-x: auto;
       padding: 4px 2px 10px;
@@ -371,8 +371,7 @@
       width: 100%;
     }
     .day-tile {
-      flex: 1 1 0;
-      min-width: 78px;
+      flex: 1 0 78px;
       background: transparent;
       border: 1px solid transparent;
       border-radius: 12px;
@@ -1287,6 +1286,15 @@
           </button>
         `;
       }).join("");
+
+      // Keep the selected day visible (and the first tile reachable) after each render.
+      const activeTile = strip.querySelector(".day-tile.active");
+      if (activeTile) {
+        const target = activeTile.offsetLeft - (strip.clientWidth - activeTile.offsetWidth) / 2;
+        strip.scrollLeft = Math.max(0, target);
+      } else {
+        strip.scrollLeft = 0;
+      }
 
       strip.querySelectorAll(".day-tile").forEach((btn) => {
         btn.addEventListener("click", async () => {
