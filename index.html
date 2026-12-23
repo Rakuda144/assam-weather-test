@@ -363,18 +363,20 @@
     /* Day Cards Strip */
     .days-strip {
       display: flex;
-      gap: 6px;
+      justify-content: center;
+      gap: 8px;
       overflow-x: auto;
       padding: 4px 2px 10px;
       scrollbar-width: thin;
+      width: 100%;
     }
     .day-tile {
-      flex: 1 0 82px;
-      max-width: 118px;
+      flex: 1 1 0;
+      min-width: 78px;
       background: transparent;
       border: 1px solid transparent;
       border-radius: 12px;
-      padding: 10px 6px;
+      padding: 10px 8px;
       text-align: center;
       color: var(--text);
       cursor: pointer;
@@ -435,6 +437,13 @@
       border: 1px solid #d1d5db;
       border-radius: 5px;
     }
+    .obs-section {
+      display: none;
+      margin: 6px 0 14px;
+      padding-top: 12px;
+      border-top: 1px solid var(--border);
+    }
+    .obs-section.show { display: block; }
     .obs-header {
       display: none;
       flex-wrap: wrap;
@@ -474,7 +483,6 @@
       display: grid;
       grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
       gap: 8px;
-      margin-bottom: 12px;
     }
     .obs-box {
       background: var(--surface-2);
@@ -623,6 +631,12 @@
     <!-- Bottom Day Cards -->
     <div id="daysStrip" class="days-strip"></div>
 
+    <!-- Live Station Observation (always visible above map) -->
+    <section id="obsSection" class="obs-section" aria-label="Last station report">
+      <div id="obsHeader" class="obs-header"></div>
+      <div id="obsGrid" class="obs-grid"></div>
+    </section>
+
     <!-- Map: tap to choose a forecast point -->
     <div id="mapCard" class="map-card">
       <div id="map" aria-label="Map for choosing a location"></div>
@@ -633,13 +647,11 @@
     <!-- Footer -->
     <div class="footer-bar">
       <div id="sourceTag" class="source-tag">Source: IMD MausamGram &amp; WIS 2.0</div>
-      <button id="detailsToggle" class="details-toggle">Live Station &amp; Table ▾</button>
+      <button id="detailsToggle" class="details-toggle">Forecast Table ▾</button>
     </div>
 
     <!-- Optional Expanded Details Drawer -->
     <div id="detailsDrawer" class="details-drawer">
-      <div id="obsHeader" class="obs-header"></div>
-      <div id="obsGrid" class="obs-grid"></div>
       <div id="tableWrap" class="table-wrap"></div>
     </div>
   </main>
@@ -1398,6 +1410,7 @@
       }
 
       $("obsGrid").innerHTML = boxes.join("");
+      $("obsSection").classList.toggle("show", boxes.length > 0);
 
       const allSteps = fcst?.steps || steps;
       const upcoming = allSteps.filter((s) => s.date >= today && !isPast(s));
@@ -1559,7 +1572,7 @@
     $("detailsToggle").addEventListener("click", () => {
       const d = $("detailsDrawer");
       const open = d.classList.toggle("open");
-      $("detailsToggle").textContent = open ? "Hide Station & Table ▴" : "Live Station & Table ▾";
+      $("detailsToggle").textContent = open ? "Hide Forecast Table ▴" : "Forecast Table ▾";
     });
 
     // Init
