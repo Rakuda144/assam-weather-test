@@ -349,10 +349,12 @@ def fetch_rtma_temp(lat: float, lon: float) -> dict | None:
             continue
 
         latest_hr, latest_temp = valid_pairs[-1]
+        latest_dt_ist = (run_utc + timedelta(hours=latest_hr)).astimezone(IST)
         return {
             "grid_lat": lat_g,
             "grid_lon": lon_g,
-            "latest_ist": (run_utc + timedelta(hours=latest_hr)).astimezone(IST).strftime("%Y-%m-%d %I:%M %p IST"),
+            "latest_iso": latest_dt_ist.isoformat(),
+            "latest_ist": latest_dt_ist.strftime("%Y-%m-%d %I:%M %p IST"),
             "latest_temp_c": latest_temp,
             "today_series": [
                 {
