@@ -518,6 +518,17 @@
       .hero-right { text-align: left; margin-left: 0; width: 100%; }
       .hero-temp { font-size: 2.9rem; }
     }
+    .scene-card { display: none; position: relative; width: 100%; max-width: 440px; margin: 0 auto 18px; border-radius: 22px; overflow: hidden; color: #fdf0cf; user-select: none; }
+    .scene-card canvas { display: block; width: 100%; aspect-ratio: 1; image-rendering: pixelated; }
+    .scene-place { position: absolute; left: 6%; top: 5%; max-width: 48%; text-shadow: 0 1px 2px rgba(0,0,0,0.45); }
+    .scene-place strong { display: block; font-size: 1.1rem; font-weight: 500; }
+    .scene-place span { font-size: 0.8rem; }
+    .scene-scrub { position: absolute; left: 6%; right: 6%; bottom: 3%; height: 19%; touch-action: none; cursor: pointer; }
+    .scene-bars { position: absolute; left: 0; right: 0; bottom: 16px; top: 16px; display: flex; align-items: flex-end; gap: 3px; }
+    .scene-bars i { flex: 1; background: var(--bar, #fdf0cf); opacity: 0.6; border-radius: 1px; }
+    .scene-bars i.on { opacity: 1; background: #fdf0cf; }
+    .scene-time { position: absolute; top: 0; transform: translateX(-50%); font-size: 0.74rem; white-space: nowrap; }
+    .scene-ticks span { position: absolute; bottom: 0; font-size: 0.66rem; opacity: 0.75; white-space: nowrap; }
   </style>
 </head>
 <body>
@@ -580,6 +591,17 @@
       </div>
       <div id="alertBody" class="alert-body"></div>
     </div>
+
+    <!-- Pixel-art scene: slide through the next 24 hours -->
+    <section id="sceneCard" class="scene-card">
+      <canvas id="sceneCanvas" width="180" height="180" role="img"></canvas>
+      <div class="scene-place"><strong id="scenePlace"></strong><span id="sceneCond"></span></div>
+      <div id="sceneScrub" class="scene-scrub" tabindex="0" role="slider" aria-label="Forecast hour">
+        <div id="sceneTime" class="scene-time"></div>
+        <div id="sceneBars" class="scene-bars"></div>
+        <div id="sceneTicks" class="scene-ticks"></div>
+      </div>
+    </section>
 
     <!-- Hero Summary -->
     <section class="hero">
@@ -1029,6 +1051,285 @@
         + " Tap the map to choose another spot.";
     }
 
+    // --- Pixel-art scene ---
+    const scene = { steps: [], i: 0, iso: null, key: "", bg: null, look: null, frame: 0, last: 0 };
+    const SW = 180, HORIZON = 98;
+    const BAYER = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
+    const PALETTES = {
+      day:   { sky: ["#1673a8", "#4fa9c4", "#bfe4d4"], far: "#5d9fb4", mid: "#2c7488", water: ["#4a9fb5", "#1c6680"], near: "#123c4a", light: "#fff4cf" },
+      dawn:  { sky: ["#b9485a", "#ec8a6d", "#f8c99a"], far: "#c4646a", mid: "#8a3f58", water: ["#e08a75", "#8c4560"], near: "#27274a", light: "#ffedbd" },
+      dusk:  { sky: ["#9c2f2c", "#dd6a2c", "#f7b251"], far: "#a93a2c", mid: "#6e2528", water: ["#d8702e", "#7c2a27"], near: "#2b1620", light: "#ffdf8e" },
+      night: { sky: ["#0b1730", "#15294c", "#2b4a72"], far: "#213a60", mid: "#142847", water: ["#1d3558", "#0e1d38"], near: "#081226", light: "#f3ecc8" },
+      rain:  { sky: ["#1d2d36", "#3a5059", "#6f8a89"], far: "#44595f", mid: "#2b3f47", water: ["#4a6267", "#24373f"], near: "#101f27", light: "#d9e6dc" },
+      fog:   { sky: ["#77878f", "#a4b1b1", "#d3d6c8"], far: "#98a5a6", mid: "#6f8185", water: ["#a9b5b2", "#61757b"], near: "#29383f", light: "#fbf3d8" },
+    };
+    const DIGITS = {
+      0: "111101101101111", 1: "010110010010111", 2: "111001111100111", 3: "111001111001111", 4: "101101111001001",
+      5: "111100111001111", 6: "111100111101111", 7: "111001001010010", 8: "111101111101111", 9: "111101111001111",
+      "-": "000000111000000",
+    };
+
+    // Approximate height of the sun in degrees, good to about a degree.
+    function sunElevation(ms, lat, lon) {
+      const rad = Math.PI / 180;
+      const d = new Date(ms);
+      const day = (ms - Date.UTC(d.getUTCFullYear(), 0, 1)) / 864e5;
+      const decl = -23.44 * rad * Math.cos((2 * Math.PI * (day + 10)) / 365);
+      const solarHour = d.getUTCHours() + d.getUTCMinutes() / 60 + lon / 15;
+      const h = (solarHour - 12) * 15 * rad;
+      return Math.asin(Math.sin(lat * rad) * Math.sin(decl) + Math.cos(lat * rad) * Math.cos(decl) * Math.cos(h)) / rad;
+    }
+
+    function lookFor(step) {
+      const ms = Date.parse(step.iso_ist);
+      const el = sunElevation(ms, state.loc.lat, state.loc.lon);
+      const rising = sunElevation(ms + 36e5, state.loc.lat, state.loc.lon) > el;
+      const rain = step.rain_mm || 0;
+      const cloud = step.cloud_pct ?? 0;
+      const fog = (step.rh_pct ?? 0) >= 88 && (step.hour <= 8 || step.hour >= 21);
+      const night = el < -4;
+      let tone = night ? "night" : el < 12 ? (rising ? "dawn" : "dusk") : "day";
+      let label = night ? (cloud >= 60 ? "Cloudy night" : "Clear night")
+        : cloud >= 85 ? "Mostly cloudy" : cloud >= 30 ? "Partly cloudy" : "Sunny";
+      if (fog) { tone = night ? "night" : "fog"; label = "Fog / Mist"; }
+      if (rain >= 0.4) { tone = "rain"; label = rain >= 4 ? "Heavy rain" : "Light rain"; }
+      return { tone, label, el, night, fog, rain, cloud, solarX: ((new Date(ms).getUTCHours() + new Date(ms).getUTCMinutes() / 60 + 5.5) % 24) };
+    }
+
+    const hexRgb = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
+
+    // Vertical gradient with ordered dithering, the source of the retro texture.
+    function dither(ctx, colors, y0, y1) {
+      const rgb = colors.map(hexRgb);
+      const img = ctx.createImageData(SW, y1 - y0);
+      for (let y = 0; y < y1 - y0; y++) {
+        const t = (y / (y1 - y0 - 1)) * (rgb.length - 1);
+        const band = Math.min(rgb.length - 2, Math.floor(t));
+        for (let x = 0; x < SW; x++) {
+          const next = t - band > (BAYER[(y % 4) * 4 + (x % 4)] + 0.5) / 16;
+          const c = rgb[band + (next ? 1 : 0)];
+          img.data.set([c[0], c[1], c[2], 255], (y * SW + x) * 4);
+        }
+      }
+      ctx.putImageData(img, 0, y0);
+    }
+
+    function box(ctx, color, x, y, w, h) {
+      ctx.fillStyle = color;
+      ctx.fillRect(Math.round(x), Math.round(y), w, h);
+    }
+
+    function disc(ctx, color, cx, cy, r) {
+      for (let y = -r; y <= r; y++) {
+        const w = Math.round(Math.sqrt(r * r - y * y));
+        box(ctx, color, cx - w, cy + y, w * 2, 1);
+      }
+    }
+
+    // A ridge line through the given points, filled down to the horizon.
+    function ridge(ctx, color, pts) {
+      for (let i = 1; i < pts.length; i++) {
+        const [x0, y0] = pts[i - 1], [x1, y1] = pts[i];
+        for (let x = x0; x < x1; x++) {
+          const y = Math.round(y0 + ((y1 - y0) * (x - x0)) / (x1 - x0) + ((x * 7) % 3) - 1);
+          box(ctx, color, x, y, 1, HORIZON - y);
+        }
+      }
+    }
+
+    function areca(ctx, color, x, base, h) {
+      box(ctx, color, x, base - h, 1, h);
+      for (const [dx, dy] of [[-1, 0], [-2, 0], [-3, 1], [-4, 2], [1, 0], [2, 0], [3, 1], [4, 2], [0, -1], [-1, -2], [1, -2], [-2, -2], [2, -2]]) {
+        box(ctx, color, x + dx, base - h + dy, 1, 2);
+      }
+    }
+
+    function sunPosition(look) {
+      // Left to right through the day or night.
+      const x = look.night ? 20 + (((look.solarX + 6) % 24) / 12) * 100 : 14 + ((look.solarX - 5.5) / 12) * 125;
+      const y = look.night ? 46 : 62 - Math.max(0, look.el) * 0.7;
+      return [Math.round(Math.max(14, Math.min(130, x))), Math.round(Math.max(30, y))];
+    }
+
+    function drawBackground(look) {
+      const c = document.createElement("canvas");
+      c.width = c.height = SW;
+      const ctx = c.getContext("2d");
+      const p = PALETTES[look.tone];
+      dither(ctx, p.sky, 0, HORIZON);
+
+      const [sx, sy] = sunPosition(look);
+      if (look.night) for (let i = 0; i < 45; i++) box(ctx, p.light, (i * 67) % SW, (i * 31) % 62, 1, 1);
+      if (look.tone !== "rain" && look.tone !== "fog") {
+        disc(ctx, p.light, sx, sy, look.night ? 7 : 9);
+        if (look.night) for (const [dx, dy] of [[-2, -2], [3, 1], [-1, 3]]) disc(ctx, p.far, sx + dx, sy + dy, 1);
+      }
+
+      // Distant snow peaks and nearer hills
+      ridge(ctx, p.far, [[0, 74], [26, 58], [44, 70], [70, 46], [86, 62], [104, 54], [128, 72], [152, 60], [180, 70]]);
+      if (!look.night && look.tone !== "rain") {
+        for (const [x, y] of [[70, 46], [104, 54], [26, 58]]) for (let i = 0; i < 4; i++) box(ctx, p.light, x - i, y + i, i * 2 + 1, 1);
+      }
+      ridge(ctx, p.mid, [[0, 82], [30, 76], [62, 88], [96, 84], [130, 90], [156, 78], [180, 84]]);
+
+      // River, then its far bank
+      dither(ctx, p.water, HORIZON, SW);
+      box(ctx, p.mid, 0, HORIZON - 2, SW, 3);
+
+      // Tea garden rows with shade trees on the left bank
+      for (let row = 0; row < 4; row++) {
+        for (let x = 0; x < 62 - row * 9; x += 4) disc(ctx, row % 2 ? p.near : p.mid, x + (row % 2) * 2, HORIZON - 1 + row * 3, 2);
+      }
+      for (const x of [12, 33]) { box(ctx, p.near, x, 82, 1, 16); disc(ctx, p.near, x, 80, 5); }
+
+      // Stilt house (chang ghar) with areca palms
+      areca(ctx, p.near, 120, 100, 26); areca(ctx, p.near, 164, 101, 32); areca(ctx, p.near, 172, 101, 24);
+      for (let i = 0; i < 8; i++) box(ctx, p.near, 133 - i, 80 + i, 22 + i * 2, 1);
+      box(ctx, look.night ? p.mid : p.light, 130, 88, 28, 9);
+      for (const x of [134, 142, 150]) box(ctx, look.night || look.tone === "rain" ? "#ffd166" : p.near, x, 90, 3, 4);
+      box(ctx, p.near, 128, 97, 32, 2);
+      for (const x of [130, 138, 147, 156]) box(ctx, p.near, x, 99, 1, 7);
+
+      // Foreground bank and reeds
+      for (let x = 0; x < SW; x++) {
+        const y = Math.round(138 + 5 * Math.sin(x / 19) + (x < 55 ? -(55 - x) / 6 : 0));
+        box(ctx, p.near, x, y, 1, SW - y);
+        if ((x * 13) % 5 < 2 && x < 70) box(ctx, p.near, x, y - 4 - ((x * 29) % 9), 1, 10);
+      }
+      return c;
+    }
+
+    function drawTemperature(ctx, temp, color) {
+      const text = String(temp);
+      const s = 7; // size of one font pixel
+      let x = SW - 17 - text.length * s * 4;
+      for (const [dx, col] of [[2, "rgba(0,0,0,0.35)"], [0, color]]) {
+        let cx = x + dx;
+        for (const ch of text) {
+          const bits = DIGITS[ch] || "";
+          for (let i = 0; i < bits.length; i++) {
+            if (bits[i] === "1") box(ctx, col, cx + (i % 3) * s, 11 + dx + Math.floor(i / 3) * s, s, s);
+          }
+          cx += s * 4;
+        }
+        // degree sign
+        box(ctx, col, cx + 1, 11 + dx, 6, 2); box(ctx, col, cx + 1, 17 + dx, 6, 2);
+        box(ctx, col, cx + 1, 11 + dx, 2, 8); box(ctx, col, cx + 5, 11 + dx, 2, 8);
+      }
+    }
+
+    function drawScene() {
+      const step = scene.steps[scene.i];
+      if (!step || !scene.bg) return;
+      const ctx = $("sceneCanvas").getContext("2d");
+      const look = scene.look, p = PALETTES[look.tone], f = scene.frame;
+      ctx.drawImage(scene.bg, 0, 0);
+
+      // Drifting clouds
+      const clouds = look.tone === "rain" ? 7 : look.cloud >= 85 ? 5 : look.cloud >= 30 ? 3 : 1;
+      ctx.globalAlpha = look.night ? 0.3 : 0.85;
+      for (let i = 0; i < clouds; i++) {
+        const x = ((i * 53 + f * 0.25) % (SW + 40)) - 20, y = 38 + ((i * 17) % 24);
+        const col = look.tone === "rain" ? p.far : p.light;
+        disc(ctx, col, x, y, 4); disc(ctx, col, x + 6, y - 2, 6); disc(ctx, col, x + 13, y, 4);
+      }
+      ctx.globalAlpha = 1;
+
+      // Sun or moon shimmer on the water
+      if (look.tone !== "rain" && look.tone !== "fog") {
+        const [sx] = sunPosition(look);
+        for (let y = HORIZON + 3; y < 134; y += 3) {
+          const w = 4 + ((y * 7 + Math.floor(f / 3) * 5) % 13);
+          box(ctx, p.light, sx - w / 2 + Math.sin(f / 6 + y) * 2, y, w, 1);
+        }
+      }
+      // Ripples
+      for (let i = 0; i < 16; i++) box(ctx, p.sky[2], (i * 47 + f * 0.4) % SW, HORIZON + 4 + ((i * 11) % 32), 5, 1);
+
+      // Country boat with a boatman
+      const bx = 82 + Math.round(Math.sin(f / 40) * 14), by = 118 + (Math.floor(f / 8) % 2);
+      box(ctx, p.near, bx, by, 22, 2); box(ctx, p.near, bx + 3, by + 2, 16, 1); box(ctx, p.near, bx - 2, by - 1, 3, 1); box(ctx, p.near, bx + 21, by - 1, 3, 1);
+      box(ctx, p.near, bx + 6, by - 5, 2, 5); box(ctx, p.near, bx + 5, by - 7, 4, 2); box(ctx, p.near, bx + 9, by - 6, 1, 10);
+
+      // Birds in the morning and evening
+      if (look.tone === "dawn" || look.tone === "dusk") {
+        for (let i = 0; i < 4; i++) {
+          const x = (f * 0.5 + i * 9) % SW, y = 40 + i * 3, up = (Math.floor(f / 4) + i) % 2;
+          box(ctx, p.near, x, y, 1, 1); box(ctx, p.near, x - 2, y - up, 2, 1); box(ctx, p.near, x + 1, y - up, 2, 1);
+        }
+      }
+      if (look.fog) {
+        ctx.globalAlpha = 0.28;
+        for (let i = 0; i < 4; i++) box(ctx, "#e8ebe2", ((f * (i + 1) * 0.15) % 60) - 60, 78 + i * 13, SW + 60, 6);
+        ctx.globalAlpha = 1;
+      }
+      if (look.tone === "rain") {
+        const drops = look.rain >= 4 ? 130 : 60;
+        for (let i = 0; i < drops; i++) {
+          const x = (i * 37 - f * 2 + 36000) % SW, y = (i * 61 + f * 9) % 140;
+          box(ctx, p.light, x, y, 1, 3); box(ctx, p.light, x - 1, y + 3, 1, 2);
+        }
+      }
+      drawTemperature(ctx, Math.round(convTemp(step.temp_c) ?? 0), "#fdf0cf");
+    }
+
+    function showSceneHour(i) {
+      const step = scene.steps[i];
+      if (!step) return;
+      scene.i = i;
+      scene.iso = step.iso_ist;
+      scene.look = lookFor(step);
+      scene.bg = drawBackground(scene.look);
+      const tomorrow = step.date !== todayIstStr();
+      $("sceneCond").textContent = `${tomorrow ? "Tomorrow · " : ""}${scene.look.label}`;
+      const pct = ((i + 0.5) / scene.steps.length) * 100;
+      $("sceneTime").textContent = step.short_time;
+      $("sceneTime").style.left = `${Math.max(8, Math.min(92, pct))}%`;
+      [...$("sceneBars").children].forEach((b, n) => b.classList.toggle("on", n === i));
+      $("sceneCard").style.background = PALETTES[scene.look.tone].near;
+      const desc = `${step.short_time}: ${fmtTemp(step.temp_c)} degrees, ${scene.look.label}`;
+      $("sceneCanvas").setAttribute("aria-label", desc);
+      $("sceneScrub").setAttribute("aria-valuetext", desc);
+      drawScene();
+    }
+
+    function renderScene() {
+      const fcst = state.forecasts["1hr"] || state.forecasts["3hr"];
+      const steps = fcst ? fcst.steps.filter((s) => !isPast(s) && s.temp_c != null).slice(0, 24) : [];
+      $("sceneCard").style.display = steps.length ? "block" : "none";
+      scene.steps = steps;
+      if (!steps.length) return;
+
+      const temps = steps.map((s) => s.temp_c);
+      const lo = Math.min(...temps), span = Math.max(1, Math.max(...temps) - lo);
+      $("scenePlace").textContent = state.loc.label;
+      $("sceneBars").innerHTML = temps.map((t) => `<i style="height:${25 + ((t - lo) / span) * 75}%"></i>`).join("");
+      $("sceneTicks").innerHTML = steps.map((s, i) => i % 6 === 0
+        ? `<span style="left:${(i / steps.length) * 100}%">${esc(s.short_time)}</span>` : "").join("");
+      showSceneHour(Math.max(0, steps.findIndex((s) => s.iso_ist === scene.iso)));
+    }
+
+    function initScene() {
+      const scrub = $("sceneScrub");
+      const pick = (e) => {
+        const r = $("sceneBars").getBoundingClientRect();
+        const i = Math.floor(((e.clientX - r.left) / r.width) * scene.steps.length);
+        showSceneHour(Math.max(0, Math.min(scene.steps.length - 1, i)));
+      };
+      scrub.addEventListener("pointerdown", (e) => { scrub.setPointerCapture(e.pointerId); pick(e); });
+      scrub.addEventListener("pointermove", (e) => { if (e.buttons) pick(e); });
+      scrub.addEventListener("keydown", (e) => {
+        const move = { ArrowLeft: -1, ArrowRight: 1 }[e.key];
+        if (move) { e.preventDefault(); showSceneHour(Math.max(0, Math.min(scene.steps.length - 1, scene.i + move))); }
+      });
+      if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
+      const tick = (t) => {
+        if (t - scene.last > 90) { scene.last = t; scene.frame++; drawScene(); }
+        requestAnimationFrame(tick);
+      };
+      requestAnimationFrame(tick);
+    }
+
     function renderAll() {
       // Sync pills & tabs
       document.querySelectorAll(".mode-pill").forEach((b) => b.classList.toggle("active", b.dataset.mode === state.mode));
@@ -1045,6 +1346,7 @@
       renderDayCards();
       renderFooterAndDetails(steps);
       renderMap();
+      renderScene();
     }
 
     function renderAlertStrip() {
@@ -1588,6 +1890,7 @@
     $("locLabel").textContent = state.loc.label;
     renderDistrictList("");
     initMap();
+    initScene();
     loadWeather();
   </script>
 </body>
