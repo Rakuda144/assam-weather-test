@@ -2,19 +2,19 @@
 import csv
 import json
 import sys
-import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 IST = timezone(timedelta(hours=5, minutes=30))
-SACHET = "https://sachet.ndma.gov.in/cap_public_website/GetGeocodingWeather"
+# SACHET resets connections from GitHub, so ask through the Mumbai relay.
+SACHET = "https://cwc-mumbai-relay.vercel.app/api/sachet"
 SITE = "https://assamweathercast-one.vercel.app/api/weather"
 FIELDS = ["fetched_at_ist", "source", "for_date", "low_c", "high_c", "note"]
 
 
-def get_json(url, method="GET"):
-    req = urllib.request.Request(url, method=method, headers={"User-Agent": "assam-weather-test collector"})
+def get_json(url):
+    req = urllib.request.Request(url, headers={"User-Agent": "assam-weather-test collector"})
     with urllib.request.urlopen(req, timeout=60) as resp:
         return json.load(resp)
 
@@ -48,9 +48,8 @@ def site_rows(data, today):
 def main(out):
     now = datetime.now(IST)
     today = now.strftime("%Y-%m-%d")
-    query = urllib.parse.urlencode({"address": "Jorhat, Assam"})
     sources = {
-        "SACHET": lambda: list(sachet_rows(get_json(f"{SACHET}?{query}", "POST"))),
+        "SACHET": lambda: list(sachet_rows(get_json(SACHET))),
         "site": lambda: list(site_rows(get_json(f"{SITE}?lat=26.7509&lon=94.2037&nocache=1"), today)),
     }
     rows, failed = [], []
