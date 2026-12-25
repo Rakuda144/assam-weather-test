@@ -363,7 +363,7 @@
     /* Day Cards Strip */
     .days-strip {
       display: flex;
-      justify-content: flex-start; /* centring clipped the first tile when the row overflowed */
+      justify-content: flex-start;
       gap: 8px;
       overflow-x: auto;
       padding: 4px 2px 10px;
@@ -371,7 +371,7 @@
       width: 100%;
     }
     .day-tile {
-      flex: 1 0 78px;
+      flex: 1 0 82px;
       background: transparent;
       border: 1px solid transparent;
       border-radius: 12px;
@@ -388,6 +388,26 @@
     }
     .day-name { font-size: 0.88rem; font-weight: 500; margin-bottom: 6px; }
     .day-icon { width: 40px; height: 40px; margin: 0 auto 6px; display: block; }
+    .day-badge {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 4px;
+      font-size: 0.65rem;
+      font-weight: 600;
+      padding: 1px 7px;
+      border-radius: 999px;
+      margin: 0 auto 5px;
+      background: var(--badge-ok-bg);
+      border: 1px solid var(--badge-ok-bd);
+      color: var(--badge-ok-tx);
+    }
+    .day-badge-dot {
+      width: 5px;
+      height: 5px;
+      border-radius: 50%;
+      background: currentColor;
+    }
     .day-hi-lo { font-size: 0.86rem; display: flex; justify-content: center; gap: 6px; }
     .day-hi { font-weight: 600; color: var(--text); }
     .day-lo { color: var(--muted); }
@@ -889,6 +909,9 @@
         if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
         if (data.forecasts && data.forecasts[mode]) {
           state.forecasts[mode] = data.forecasts[mode];
+          if (data.official_daily_forecast && state.core && !state.core.official_daily_forecast) {
+            state.core.official_daily_forecast = data.official_daily_forecast;
+          }
           setNote("");
           return true;
         }
@@ -907,12 +930,10 @@
     }
 
     function getDaySummarySource() {
-      // 6-hr gives 8-10 days; 3-hr gives 5 days; 1-hr fallback if only 1-hr exists
       if (state.mode === "6hr" && state.forecasts["6hr"]) return state.forecasts["6hr"];
       return state.forecasts["3hr"] || state.forecasts["1hr"] || state.forecasts["6hr"] || null;
     }
 
-    // A point stays for 45 minutes after its time, so the current hour doesn't vanish early.
     function isPast(s) {
       return Date.parse(s.iso_ist) < Date.now() - 45 * 60 * 1000;
     }
@@ -920,7 +941,6 @@
     function getChartSteps() {
       const fcst = state.forecasts[state.mode];
       if (!fcst) return [];
-      // Today: the next 24 hours from now, running into tomorrow. Other days: that day only.
       if (state.selectedDate === todayIstStr()) {
         const upcoming = fcst.steps.filter((s) => !isPast(s));
         if (!upcoming.length) return [];
@@ -931,7 +951,6 @@
       return fcst.steps.filter((s) => s.date === state.selectedDate);
     }
 
-    // The point shown at the top by default: the one nearest to now for today, else the first.
     function defaultStep(steps) {
       if (!steps.length) return null;
       if (steps[0].date !== todayIstStr()) return steps[0];
@@ -957,7 +976,6 @@
       L.control.scale({ imperial: false }).addTo(map);
       map.on("click", (e) => pickPoint(e.latlng.lat, e.latlng.lng));
 
-      // One dot per district headquarters.
       for (const d of ASSAM_DISTRICTS) {
         L.circleMarker([d.lat, d.lon], { radius: 6, color: "#fff", weight: 1.5, fillColor: "#ea8600", fillOpacity: 1, bubblingMouseEvents: false })
           .bindTooltip(d.name)
@@ -977,11 +995,10 @@
     }
 
     function pickDistrict(d) {
-      pickSeq++; // cancel any map tap still being looked up
+      pickSeq++;
       showWeatherFor({ label: `${d.name}, Assam`, lat: d.lat, lon: d.lon });
     }
 
-    // Load a place and show its weather in a box on the map, so there is no need to scroll up.
     async function showWeatherFor(loc) {
       saveLoc(loc);
       const at = [loc.lat, loc.lon];
@@ -992,16 +1009,16 @@
 
       const step = defaultStep(getChartSteps());
       const src = getDaySummarySource();
-      const temps = src ? getDaySteps(src, todayIstStr()).map((s) => s.temp_c).filter((v) => v != null) : [];
+      const summary = src ? getDayHiLo(src, todayIstStr()) : { hi: null, lo: null, hasObserved: false };
       popup.setContent(
         `<strong>${esc(loc.label)}</strong><br>`
         + (step
           ? `${fmtTemp(step.temp_c)}°${state.unit} · ${esc(step.short_time)} forecast · ${esc(inferCondition(step, hasFogWarning(step.date)).label)}<br>`
           : "No forecast available<br>")
-        + (temps.length
-          ? `Today's forecast: high ${fmtTemp(Math.max(...temps))}° / low ${fmtTemp(Math.min(...temps))}°<br>`
+        + (summary.hi != null && summary.lo != null
+          ? `Today: high ${fmtTemp(summary.hi)}° / low ${fmtTemp(summary.lo)}°<br>`
           : "")
-        + `<span class="popup-badge">Forecast</span>`
+        + `<span class="popup-badge">${summary.hasObserved ? "Observed + Forecast" : "Forecast"}</span>`
       );
     }
 
@@ -1019,7 +1036,7 @@
         const place = await resp.json();
         if (place.label) label = place.label;
       } catch {}
-      if (seq !== pickSeq) return; // a later tap replaced this one
+      if (seq !== pickSeq) return;
       showWeatherFor({ label, lat, lon });
     }
 
@@ -1038,7 +1055,6 @@
         map.setView(here, map.getZoom());
       }
 
-      // Forecasts are on a 0.125-degree grid: outline the area that shares this forecast point.
       const f = state.forecasts[state.mode];
       if (cell) { cell.remove(); cell = null; }
       if (f && f.is_imd) {
@@ -1069,7 +1085,6 @@
       "-": "000000111000000",
     };
 
-    // Approximate height of the sun in degrees, good to about a degree.
     function sunElevation(ms, lat, lon) {
       const rad = Math.PI / 180;
       const d = new Date(ms);
@@ -1098,7 +1113,6 @@
 
     const hexRgb = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
 
-    // Vertical gradient with ordered dithering, the source of the retro texture.
     function dither(ctx, colors, y0, y1) {
       const rgb = colors.map(hexRgb);
       const img = ctx.createImageData(SW, y1 - y0);
@@ -1126,7 +1140,6 @@
       }
     }
 
-    // A ridge line through the given points, filled down to the horizon.
     function ridge(ctx, color, pts) {
       for (let i = 1; i < pts.length; i++) {
         const [x0, y0] = pts[i - 1], [x1, y1] = pts[i];
@@ -1145,7 +1158,6 @@
     }
 
     function sunPosition(look) {
-      // Left to right through the day or night.
       const x = look.night ? 20 + (((look.solarX + 6) % 24) / 12) * 100 : 14 + ((look.solarX - 5.5) / 12) * 125;
       const y = look.night ? 46 : 62 - Math.max(0, look.el) * 0.7;
       return [Math.round(Math.max(14, Math.min(130, x))), Math.round(Math.max(30, y))];
@@ -1165,24 +1177,20 @@
         if (look.night) for (const [dx, dy] of [[-2, -2], [3, 1], [-1, 3]]) disc(ctx, p.far, sx + dx, sy + dy, 1);
       }
 
-      // Distant snow peaks and nearer hills
       ridge(ctx, p.far, [[0, 74], [26, 58], [44, 70], [70, 46], [86, 62], [104, 54], [128, 72], [152, 60], [180, 70]]);
       if (!look.night && look.tone !== "rain") {
         for (const [x, y] of [[70, 46], [104, 54], [26, 58]]) for (let i = 0; i < 4; i++) box(ctx, p.light, x - i, y + i, i * 2 + 1, 1);
       }
       ridge(ctx, p.mid, [[0, 82], [30, 76], [62, 88], [96, 84], [130, 90], [156, 78], [180, 84]]);
 
-      // River, then its far bank
       dither(ctx, p.water, HORIZON, SW);
       box(ctx, p.mid, 0, HORIZON - 2, SW, 3);
 
-      // Tea garden rows with shade trees on the left bank
       for (let row = 0; row < 4; row++) {
         for (let x = 0; x < 62 - row * 9; x += 4) disc(ctx, row % 2 ? p.near : p.mid, x + (row % 2) * 2, HORIZON - 1 + row * 3, 2);
       }
       for (const x of [12, 33]) { box(ctx, p.near, x, 82, 1, 16); disc(ctx, p.near, x, 80, 5); }
 
-      // Stilt house (chang ghar) with areca palms
       areca(ctx, p.near, 120, 100, 26); areca(ctx, p.near, 164, 101, 32); areca(ctx, p.near, 172, 101, 24);
       for (let i = 0; i < 8; i++) box(ctx, p.near, 133 - i, 80 + i, 22 + i * 2, 1);
       box(ctx, look.night ? p.mid : p.light, 130, 88, 28, 9);
@@ -1190,7 +1198,6 @@
       box(ctx, p.near, 128, 97, 32, 2);
       for (const x of [130, 138, 147, 156]) box(ctx, p.near, x, 99, 1, 7);
 
-      // Foreground bank and reeds
       for (let x = 0; x < SW; x++) {
         const y = Math.round(138 + 5 * Math.sin(x / 19) + (x < 55 ? -(55 - x) / 6 : 0));
         box(ctx, p.near, x, y, 1, SW - y);
@@ -1201,7 +1208,7 @@
 
     function drawTemperature(ctx, temp, color) {
       const text = String(temp);
-      const s = 7; // size of one font pixel
+      const s = 7;
       let x = SW - 17 - text.length * s * 4;
       for (const [dx, col] of [[2, "rgba(0,0,0,0.35)"], [0, color]]) {
         let cx = x + dx;
@@ -1212,7 +1219,6 @@
           }
           cx += s * 4;
         }
-        // degree sign
         box(ctx, col, cx + 1, 11 + dx, 6, 2); box(ctx, col, cx + 1, 17 + dx, 6, 2);
         box(ctx, col, cx + 1, 11 + dx, 2, 8); box(ctx, col, cx + 5, 11 + dx, 2, 8);
       }
@@ -1225,7 +1231,6 @@
       const look = scene.look, p = PALETTES[look.tone], f = scene.frame;
       ctx.drawImage(scene.bg, 0, 0);
 
-      // Drifting clouds
       const clouds = look.tone === "rain" ? 7 : look.cloud >= 85 ? 5 : look.cloud >= 30 ? 3 : 1;
       ctx.globalAlpha = look.night ? 0.3 : 0.85;
       for (let i = 0; i < clouds; i++) {
@@ -1235,7 +1240,6 @@
       }
       ctx.globalAlpha = 1;
 
-      // Sun or moon shimmer on the water
       if (look.tone !== "rain" && look.tone !== "fog") {
         const [sx] = sunPosition(look);
         for (let y = HORIZON + 3; y < 134; y += 3) {
@@ -1243,15 +1247,12 @@
           box(ctx, p.light, sx - w / 2 + Math.sin(f / 6 + y) * 2, y, w, 1);
         }
       }
-      // Ripples
       for (let i = 0; i < 16; i++) box(ctx, p.sky[2], (i * 47 + f * 0.4) % SW, HORIZON + 4 + ((i * 11) % 32), 5, 1);
 
-      // Country boat with a boatman
       const bx = 82 + Math.round(Math.sin(f / 40) * 14), by = 118 + (Math.floor(f / 8) % 2);
       box(ctx, p.near, bx, by, 22, 2); box(ctx, p.near, bx + 3, by + 2, 16, 1); box(ctx, p.near, bx - 2, by - 1, 3, 1); box(ctx, p.near, bx + 21, by - 1, 3, 1);
       box(ctx, p.near, bx + 6, by - 5, 2, 5); box(ctx, p.near, bx + 5, by - 7, 4, 2); box(ctx, p.near, bx + 9, by - 6, 1, 10);
 
-      // Birds in the morning and evening
       if (look.tone === "dawn" || look.tone === "dusk") {
         for (let i = 0; i < 4; i++) {
           const x = (f * 0.5 + i * 9) % SW, y = 40 + i * 3, up = (Math.floor(f / 4) + i) % 2;
@@ -1331,7 +1332,6 @@
     }
 
     function renderAll() {
-      // Sync pills & tabs
       document.querySelectorAll(".mode-pill").forEach((b) => b.classList.toggle("active", b.dataset.mode === state.mode));
       document.querySelectorAll(".metric-tab").forEach((b) => b.classList.toggle("active", b.dataset.metric === state.metric));
       $("unitC").classList.toggle("active", state.unit === "C");
@@ -1395,7 +1395,9 @@
       `;
 
       if (step) {
-        $("heroTime").textContent = `${dayFullName(step.date)}, ${step.short_time} · Forecast`;
+        const fcst = state.forecasts[state.mode];
+        const tag = fcst?.calibrated_with_imd_city ? "IMD Calibrated" : "Forecast";
+        $("heroTime").textContent = `${dayFullName(step.date)}, ${step.short_time} · ${tag}`;
         $("heroCond").textContent = cond.label;
       } else {
         $("heroTime").textContent = "Unavailable";
@@ -1433,7 +1435,6 @@
         const yAt = (v) => botY - ((v - (minV - span * 0.15)) / (span * 1.3)) * (botY - topY);
 
         const pts = steps.map((s, i) => ({ x: xAt(i), y: yAt(vals[i]), v: vals[i], s }));
-        // Smooth path
         let lineD = `M ${pts[0].x.toFixed(1)} ${pts[0].y.toFixed(1)}`;
         for (let i = 1; i < pts.length; i++) {
           const cx = ((pts[i - 1].x + pts[i].x) / 2).toFixed(1);
@@ -1490,7 +1491,6 @@
             }).join("")}
           </svg>`;
       } else {
-        // Wind speed + rotated directional arrows
         const displayIdx = [...pickLabelIndices(steps.length, 8)];
         const slice = displayIdx.map((i) => steps[i]);
 
@@ -1528,12 +1528,10 @@
       });
     }
 
-    // IMD runs are compared by date. Fallback feeds are stamped with fetch time, so treat them as equal.
     function runKey(f) {
       return f.is_imd ? f.model_run_ist.slice(0, 10) : "";
     }
 
-    // One day's points from the loaded feeds. An older run only fills times that newer runs don't cover.
     function getDaySteps(src, date) {
       const feeds = [src, state.forecasts["1hr"], state.forecasts["3hr"]]
         .filter((f, i, all) => f && f.steps.length && f.is_imd === src.is_imd && all.indexOf(f) === i);
@@ -1545,6 +1543,51 @@
           return !newer.some((n) => t >= Date.parse(n.steps[0].iso_ist) && t <= Date.parse(n.steps[n.steps.length - 1].iso_ist));
         });
       }).sort((a, b) => Date.parse(a.iso_ist) - Date.parse(b.iso_ist));
+    }
+
+    // Reconcile daily High/Low: protect against uncorrected 1-hr lows, apply IMD City calibration,
+    // and merge today's local ground-station observations (<= 25 km).
+    function getDayHiLo(src, date) {
+      const today = todayIstStr();
+      const daySteps = getDaySteps(src, date);
+      const allTemps = daySteps.map((s) => s.temp_c).filter((v) => v != null);
+
+      let hi = allTemps.length ? Math.max(...allTemps) : null;
+      let lo = allTemps.length ? Math.min(...allTemps) : null;
+
+      // Never let a newer uncorrected 1-hr run push the daily low warmer than 3-hr bias-corrected lows
+      const f3 = state.forecasts["3hr"];
+      if (f3 && f3.is_imd === src.is_imd) {
+        const t3 = f3.steps.filter((s) => s.date === date && s.temp_c != null).map((s) => s.temp_c);
+        if (t3.length) {
+          const lo3 = Math.min(...t3);
+          lo = lo != null ? Math.min(lo, lo3) : lo3;
+        }
+      }
+
+      // Use IMD's official forecaster-calibrated daily high/low when available
+      const official = state.core?.official_daily_forecast?.days?.[date];
+      if (official) {
+        if (official.max_c != null) hi = official.max_c;
+        if (official.min_c != null) lo = official.min_c;
+      }
+
+      // Merge verified local ground-station extremes into today's card so it never contradicts reality
+      const obs = state.core?.live_station_observation;
+      const isLocalStation = !!(obs && (obs.is_local ?? (obs.distance_km != null && obs.distance_km <= 25)));
+      let hasObserved = false;
+      if (date === today && isLocalStation) {
+        if (obs.last_24h_max_c != null) {
+          hi = hi != null ? Math.max(hi, obs.last_24h_max_c) : obs.last_24h_max_c;
+          hasObserved = true;
+        }
+        if (obs.last_24h_min_c != null) {
+          lo = lo != null ? Math.min(lo, obs.last_24h_min_c) : obs.last_24h_min_c;
+          hasObserved = true;
+        }
+      }
+
+      return { hi, lo, hasObserved, daySteps };
     }
 
     function renderDayCards() {
@@ -1563,17 +1606,15 @@
         byDay[s.date].push(s);
       }
 
-      // Skip days with no afternoon data: their "high" would only be a night or morning reading.
       const entries = Object.entries(byDay)
-        .map(([date, list]) => [date, list, getDaySteps(src, date)])
-        .filter(([, , day]) => day.some((s) => s.hour >= 14 && s.hour <= 18))
+        .map(([date, list]) => [date, list, getDayHiLo(src, date)])
+        .filter(([, , info]) => info.daySteps.some((s) => s.hour >= 14 && s.hour <= 18))
         .slice(0, 8);
-      strip.innerHTML = entries.map(([date, list, day]) => {
-        const temps = day.map((s) => s.temp_c).filter((v) => v != null);
-        const hi = temps.length ? Math.max(...temps) : null;
-        const lo = temps.length ? Math.min(...temps) : null;
+
+      strip.innerHTML = entries.map(([date, list, info]) => {
+        const { hi, lo, hasObserved, daySteps } = info;
         const totalRain = list.reduce((a, b) => a + (b.rain_mm || 0), 0);
-        const midday = day.find((s) => s.hour >= 11 && s.hour <= 15) || day[0];
+        const midday = daySteps.find((s) => s.hour >= 11 && s.hour <= 15) || daySteps[0];
         const repStep = { ...midday, rain_mm: totalRain >= 1 ? totalRain : midday.rain_mm };
         const cond = inferCondition(repStep, hasFogWarning(date));
 
@@ -1581,6 +1622,7 @@
           <button class="day-tile ${date === state.selectedDate ? "active" : ""}" data-date="${esc(date)}">
             <div class="day-name">${esc(dayShortName(date))}</div>
             <div class="day-icon">${weatherSvg(cond.icon, 40)}</div>
+            ${hasObserved ? `<div class="day-badge"><span class="day-badge-dot"></span>Observed</div>` : ""}
             <div class="day-hi-lo">
               <span class="day-hi">${fmtTemp(hi, 0)}°</span>
               <span class="day-lo">${fmtTemp(lo, 0)}°</span>
@@ -1589,7 +1631,6 @@
         `;
       }).join("");
 
-      // Keep the selected day visible (and the first tile reachable) after each render.
       const activeTile = strip.querySelector(".day-tile.active");
       if (activeTile) {
         const target = activeTile.offsetLeft - (strip.clientWidth - activeTile.offsetWidth) / 2;
@@ -1604,9 +1645,7 @@
           state.selectedDate = picked;
           state.selectedStepIso = null;
 
-          // If current mode (e.g. 1hr) doesn't cover the picked future day, switch cleanly to 3hr
           const curFcst = state.forecasts[state.mode];
-          // The 1-hr feed can end partway through a day; use 3-hr unless it reaches that night.
           const hasDay = curFcst && curFcst.steps.some((s) => s.date === picked && s.hour >= 23);
           if (!hasDay && state.mode === "1hr" && picked !== todayIstStr()) {
             await ensureMode("3hr");
@@ -1649,8 +1688,11 @@
       const isOlder = fcst && Object.values(state.forecasts)
         .some((f) => f.is_imd === fcst.is_imd && runKey(f) > runKey(fcst));
       const older = isOlder ? `<strong>Older forecast than other views</strong>` : "";
+      const calNote = fcst?.calibrated_with_imd_city
+        ? ` · Calibrated (IMD ${esc(fcst.calibration_station)})`
+        : "";
       $("sourceTag").innerHTML = fcst
-        ? `${dot}<span>${esc(fcst.source)} · Grid (${fcst.grid_lat}, ${fcst.grid_lon}) · Run ${esc(fcst.model_run_ist)}</span>${older}`
+        ? `${dot}<span>${esc(fcst.source)}${calNote} · Grid (${fcst.grid_lat}, ${fcst.grid_lon}) · Run ${esc(fcst.model_run_ist)}</span>${older}`
         : `<span>IMD MausamGram &amp; WIS 2.0</span>`;
 
       const obs = state.core?.live_station_observation;
@@ -1661,7 +1703,7 @@
 
       if (obs) {
         const age = formatRelativeAge(obs.observed_iso, obs.observed_ist);
-        const isStaleStation = age && age.ageMs > 3 * 3600 * 1000;
+        const isStaleStation = obs.is_stale ?? (age && age.ageMs > 3 * 3600 * 1000);
         const obsDate = obs.observed_ist ? obs.observed_ist.slice(0, 10) : "";
         const obsTime = obs.observed_ist ? obs.observed_ist.slice(11) : "";
         const obsWhen = obsDate && obsDate !== today ? obs.observed_ist : obsTime;
@@ -1707,7 +1749,6 @@
         headerEl.innerHTML = "";
       }
 
-      // Only show RTMA if it is <= 2 hours old; otherwise silently omit it
       const rtmaAge = rtma ? formatRelativeAge(rtma.latest_iso, rtma.latest_ist) : null;
       if (rtma && rtmaAge && rtmaAge.ageMs <= 2 * 3600 * 1000) {
         const rtmaTime = rtma.latest_ist ? rtma.latest_ist.slice(11) : "";
