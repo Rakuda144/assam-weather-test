@@ -25,6 +25,10 @@ DEFAULT_LON = 94.6425
 IST = timezone(timedelta(hours=5, minutes=30))
 HTTP_TIMEOUT = (6, 15)
 
+LOCAL_STATION_MAX_KM = 25.0
+CITY_FORECAST_MAX_KM = 55.0
+STATION_STALE_MINUTES = 180
+
 # Verified IMD WIS 2.0 SYNOP observatories across Assam (auto-sorted by proximity)
 ASSAM_STATIONS = [
     ("Jorhat", "0-20000-0-42423", 26.75, 94.21),
@@ -42,6 +46,7 @@ WIS2BOX_URL = (
     "https://wis2box.imd.gov.in/oapi/collections/"
     "urn:wmo:md:in-imd:surface-based-observations.synop/items"
 )
+CITY_WEATHER_URL = "https://city.imd.gov.in/api/cityweather.php"
 RTBC_URL = "https://mausamgram.imd.gov.in/rtbc_proxy.php"
 MME_FORECAST_URL = "https://mausamgram.imd.gov.in/test4_mme.php"
 WARNINGS_URL = "https://mausamgram.imd.gov.in/imd_warnings.php"
@@ -79,11 +84,11 @@ def build_session() -> requests.Session:
     return session
 
 
-def safe_get_json(session: requests.Session, url: str, params: dict):
+def safe_get_json(session: requests.Session, url: str, params: dict, timeout=HTTP_TIMEOUT):
     try:
-        resp = session.get(url, params=params, timeout=HTTP_TIMEOUT, verify=True)
+        resp = session.get(url, params=params, timeout=timeout, verify=True)
     except requests.exceptions.SSLError:
-        resp = session.get(url, params=params, timeout=HTTP_TIMEOUT, verify=False)
+        resp = session.get(url, params=params, timeout=timeout, verify=False)
     resp.raise_for_status()
     return resp.json()
 
@@ -93,13 +98,20 @@ def snap_0125(coord: float) -> float:
 
 
 def clean_num(val) -> float | None:
-    if val is None or val == "NaN":
+    if val is None or val in ("", "NaN", "NA", "N/A", "-"):
         return None
     try:
         num = float(val)
         return None if math.isnan(num) else num
     except (TypeError, ValueError):
         return None
+
+
+def clean_temp(val) -> float | None:
+    num = clean_num(val)
+    if num is None or num < -30.0 or num > 60.0:
+        return None
+    return round(num, 1)
 
 
 def clamp_pct(val: float | None) -> float | None:
@@ -271,9 +283,9 @@ def fetch_live_station(lat: float, lon: float) -> dict | None:
             if not rtime or not name:
                 continue
             if recent_min is None and name.startswith("minimum_temperature") and val is not None:
-                recent_min = clean_num(val)
+                recent_min = clean_temp(val)
             if recent_max is None and name.startswith("maximum_temperature") and val is not None:
-                recent_max = clean_num(val)
+                recent_max = clean_temp(val)
             if recent_rain is None and name.startswith("total_precipitation") and val is not None:
                 recent_rain = clean_num(val)
             if name not in by_report[rtime]:
@@ -291,14 +303,20 @@ def fetch_live_station(lat: float, lon: float) -> dict | None:
             continue
 
         latest = by_report[latest_time]
-        temp = clean_num(latest.get("air_temperature"))
-        dew = clean_num(latest.get("dewpoint_temperature"))
+        temp = clean_temp(latest.get("air_temperature"))
+        dew = clean_temp(latest.get("dewpoint_temperature"))
         wind_ms = clean_num(latest.get("wind_speed"))
+        dist_km = haversine_km(lat, lon, s_lat, s_lon)
+        age_minutes = max(0, int((now_utc - latest_dt_utc).total_seconds() // 60))
 
         return {
             "station_name": label,
+            "station_id": wigos_id.split("-")[-1],
             "wigos_id": wigos_id,
-            "distance_km": haversine_km(lat, lon, s_lat, s_lon),
+            "distance_km": dist_km,
+            "is_local": dist_km <= LOCAL_STATION_MAX_KM,
+            "age_minutes": age_minutes,
+            "is_stale": age_minutes > STATION_STALE_MINUTES,
             "observed_iso": latest_dt_utc.astimezone(IST).isoformat(),
             "observed_ist": latest_dt_utc.astimezone(IST).strftime("%Y-%m-%d %I:%M %p IST"),
             "temp_c": temp,
@@ -314,6 +332,140 @@ def fetch_live_station(lat: float, lon: float) -> dict | None:
             "last_24h_max_c": recent_max,
         }
     return None
+
+
+def fetch_imd_city_forecast(lat: float, lon: float) -> dict | None:
+    """Fetch IMD's official forecaster-calibrated 7-day city forecast for the nearest Assam station."""
+    ordered = sorted(ASSAM_STATIONS, key=lambda s: haversine_km(lat, lon, s[2], s[3]))
+    label, wigos_id, s_lat, s_lon = ordered[0]
+    dist_km = haversine_km(lat, lon, s_lat, s_lon)
+    if dist_km > CITY_FORECAST_MAX_KM:
+        return None
+
+    wmo_id = wigos_id.split("-")[-1]
+    session = build_session()
+    try:
+        raw = safe_get_json(session, CITY_WEATHER_URL, {"id": wmo_id}, timeout=(5, 10))
+    except (requests.RequestException, ValueError):
+        return None
+
+    item = raw[0] if isinstance(raw, list) and raw else (raw if isinstance(raw, dict) else None)
+    if not isinstance(item, dict):
+        return None
+
+    # IMD JSON keys occasionally vary in casing (e.g. Min_temp vs Min_Temp)
+    lower_map = {str(k).strip().lower(): v for k, v in item.items()}
+
+    def pick(*keys: str):
+        for k in keys:
+            val = lower_map.get(k)
+            if val not in (None, "", "NA", "N/A", "-"):
+                return val
+        return None
+
+    date_raw = str(pick("date") or "").strip()
+    base_date = None
+    for fmt in ("%Y-%m-%d", "%d-%m-%Y", "%Y/%m/%d"):
+        try:
+            base_date = datetime.strptime(date_raw[:10], fmt).date()
+            break
+        except ValueError:
+            continue
+    if base_date is None:
+        base_date = datetime.now(IST).date()
+
+    obs_max = clean_temp(pick("today_max_temp"))
+    obs_min = clean_temp(pick("today_min_temp"))
+
+    days = {}
+    day1_max = clean_temp(pick("todays_forecast_max_temp", "day_1_max_temp"))
+    if day1_max is None:
+        day1_max = obs_max
+    day1_min = clean_temp(pick("todays_forecast_min_temp", "day_1_min_temp"))
+    if day1_min is None:
+        day1_min = obs_min
+    if day1_max is not None and day1_min is not None and day1_min <= day1_max:
+        days[base_date.isoformat()] = {
+            "max_c": day1_max,
+            "min_c": day1_min,
+            "forecast": pick("todays_forecast", "day_1_forecast"),
+        }
+
+    for n in range(2, 8):
+        d_max = clean_temp(pick(f"day_{n}_max_temp"))
+        d_min = clean_temp(pick(f"day_{n}_min_temp"))
+        if d_max is not None and d_min is not None and d_min <= d_max:
+            d_iso = (base_date + timedelta(days=n - 1)).isoformat()
+            days[d_iso] = {
+                "max_c": d_max,
+                "min_c": d_min,
+                "forecast": pick(f"day_{n}_forecast"),
+            }
+
+    if not days:
+        return None
+
+    return {
+        "station_name": label,
+        "station_id": wmo_id,
+        "distance_km": dist_km,
+        "source": "IMD City Weather Forecast",
+        "base_date": base_date.isoformat(),
+        "observed_max_c": obs_max,
+        "observed_min_c": obs_min,
+        "days": days,
+    }
+
+
+def calibrate_forecast_with_official(fcst: dict, official_daily: dict | None) -> None:
+    """Anchor full-day IMD MME curves to IMD's official calibrated daily High/Low."""
+    if not fcst or not fcst.get("is_imd") or not official_daily:
+        return
+    official_days = official_daily.get("days") or {}
+    if not official_days:
+        return
+
+    by_date = defaultdict(list)
+    for step in fcst.get("steps") or []:
+        if step.get("temp_c") is not None:
+            by_date[step["date"]].append(step)
+
+    calibrated_any = False
+    for date_str, day_steps in by_date.items():
+        target = official_days.get(date_str)
+        if not target:
+            continue
+
+        # Only rescale dates with full diurnal coverage (morning trough + afternoon peak)
+        has_morning = any(s["hour"] <= 7 for s in day_steps)
+        has_afternoon = any(12 <= s["hour"] <= 16 for s in day_steps)
+        if not (has_morning and has_afternoon):
+            continue
+
+        raw_vals = [s["temp_c"] for s in day_steps]
+        raw_min, raw_max = min(raw_vals), max(raw_vals)
+        raw_span = raw_max - raw_min
+        if raw_span < 3.0:
+            continue
+
+        cal_min, cal_max = target["min_c"], target["max_c"]
+        cal_span = cal_max - cal_min
+        if cal_span < 1.0:
+            continue
+
+        for s in day_steps:
+            raw_t = s["temp_c"]
+            frac = (raw_t - raw_min) / raw_span
+            mapped = cal_min + frac * cal_span
+            delta = max(-5.0, min(5.0, mapped - raw_t))
+            s["raw_temp_c"] = raw_t
+            s["temp_c"] = round(raw_t + delta, 1)
+        calibrated_any = True
+
+    if calibrated_any:
+        fcst["calibrated_with_imd_city"] = True
+        fcst["calibration_station"] = official_daily["station_name"]
+        fcst["calibration_distance_km"] = official_daily["distance_km"]
 
 
 def fetch_rtma_temp(lat: float, lon: float) -> dict | None:
@@ -341,9 +493,9 @@ def fetch_rtma_temp(lat: float, lon: float) -> dict | None:
             continue
 
         valid_pairs = [
-            (int(h), clean_num(t))
+            (int(h), clean_temp(t))
             for h, t in zip(data.get("rtmahours") or [], data.get("rtmatemp") or [])
-            if clean_num(t) is not None
+            if clean_temp(t) is not None
         ]
         if not valid_pairs:
             continue
@@ -446,7 +598,7 @@ def fetch_open_meteo_fallback(session: requests.Session, lat: float, lon: float,
             "date": dt.strftime("%Y-%m-%d"),
             "hour": dt.hour,
             "time_ist": dt.strftime("%Y-%m-%d %I:%M %p"),
-            "short_time": dt.strftime("%-I %p") if hasattr(dt, "strftime") else dt.strftime("%I %p"),
+            "short_time": format_short_time(dt),
             "temp_c": get_hourly("temperature_2m", i),
             "rain_mm": round(sum(rain_slice), 2),
             "rh_pct": clamp_pct(get_hourly("relative_humidity_2m", i)),
@@ -460,8 +612,9 @@ def fetch_open_meteo_fallback(session: requests.Session, lat: float, lon: float,
     return {
         "mode": mode,
         "label": cfg["label"],
-        "source": "Open-Meteo ECMWF fallback (IMD 6-hr table unavailable)",
+        "source": "Open-Meteo ECMWF fallback (IMD table unavailable)",
         "is_imd": False,
+        "has_bias_correction": False,
         "grid_lat": round(lat, 3),
         "grid_lon": round(lon, 3),
         "model_run_ist": datetime.now(IST).strftime("%Y-%m-%d %I:%M %p IST"),
@@ -508,6 +661,7 @@ def fetch_forecast(lat: float, lon: float, mode: str = "3hr", allow_fallback: bo
 
         n_steps = max(len(data.get(k, [])) for k in ("temp_bc", "temp", "apcp", "rh"))
         steps = []
+        bc_count = 0
         for i in range(n_steps):
             def get_at(key: str) -> float | None:
                 arr = data.get(key, [])
@@ -517,6 +671,10 @@ def fetch_forecast(lat: float, lon: float, mode: str = "3hr", allow_fallback: bo
             if t_bc is None and t_raw is None and rain is None:
                 continue
 
+            if t_bc is not None:
+                bc_count += 1
+            t_val = t_bc if t_bc is not None else t_raw
+
             wspd, gust = get_at("wspd"), get_at("gust")
             valid_ist = (run_utc + timedelta(hours=step_hours * i)).astimezone(IST)
             steps.append({
@@ -525,7 +683,7 @@ def fetch_forecast(lat: float, lon: float, mode: str = "3hr", allow_fallback: bo
                 "hour": valid_ist.hour,
                 "time_ist": valid_ist.strftime("%Y-%m-%d %I:%M %p"),
                 "short_time": format_short_time(valid_ist),
-                "temp_c": round(t_bc if t_bc is not None else t_raw, 1),
+                "temp_c": round(t_val, 1) if t_val is not None else None,
                 "rain_mm": round(rain, 2) if rain is not None else 0.0,
                 "rh_pct": clamp_pct(get_at("rh")),
                 "cloud_pct": clamp_pct(get_at("tcdc")),
@@ -540,11 +698,11 @@ def fetch_forecast(lat: float, lon: float, mode: str = "3hr", allow_fallback: bo
             "label": cfg["label"],
             "source": "IMD MausamGram MME",
             "is_imd": True,
+            "has_bias_correction": bc_count > 0,
             "grid_lat": lat_g,
             "grid_lon": lon_g,
             "model_run_ist": run_utc.astimezone(IST).strftime("%Y-%m-%d %I:%M %p IST"),
             "steps": steps,
-            # Why a newer model run was skipped (None if the latest one loaded)
             "fallback_reason": last_err,
         }
 
@@ -566,7 +724,6 @@ def safe_future(fut, label: str, errors: list[str]):
 
 def build_weather_payload(lat: float, lon: float, mode: str, allow_fallback: bool, forecast_only: bool) -> dict:
     errors: list[str] = []
-    # "default" fetches 1hr + 3hr in parallel so 1-hr chart AND 5-day strip both load immediately
     if mode == "default":
         modes_to_fetch = ["1hr", "3hr"]
     elif mode == "all":
@@ -574,11 +731,13 @@ def build_weather_payload(lat: float, lon: float, mode: str, allow_fallback: boo
     else:
         modes_to_fetch = [mode]
 
-    with ThreadPoolExecutor(max_workers=6) as pool:
+    with ThreadPoolExecutor(max_workers=7) as pool:
         fcst_futs = {
             m: pool.submit(fetch_forecast, lat, lon, m, allow_fallback)
             for m in modes_to_fetch
         }
+        city_fut = pool.submit(fetch_imd_city_forecast, lat, lon)
+
         if not forecast_only:
             live_fut = pool.submit(fetch_live_station, lat, lon)
             rtma_fut = pool.submit(fetch_rtma_temp, lat, lon)
@@ -590,10 +749,16 @@ def build_weather_payload(lat: float, lon: float, mode: str, allow_fallback: boo
             if res is not None:
                 forecasts[m] = res
 
+        official_daily = safe_future(city_fut, "official_daily_forecast", errors)
+        if official_daily:
+            for fcst in forecasts.values():
+                calibrate_forecast_with_official(fcst, official_daily)
+
         payload = {
             "fetched_at_ist": datetime.now(IST).strftime("%Y-%m-%d %I:%M %p IST"),
             "requested_coords": {"lat": lat, "lon": lon},
             "forecasts": forecasts,
+            "official_daily_forecast": official_daily,
             "errors": errors,
         }
 
