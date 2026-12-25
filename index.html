@@ -388,26 +388,6 @@
     }
     .day-name { font-size: 0.88rem; font-weight: 500; margin-bottom: 6px; }
     .day-icon { width: 40px; height: 40px; margin: 0 auto 6px; display: block; }
-    .day-badge {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      gap: 4px;
-      font-size: 0.65rem;
-      font-weight: 600;
-      padding: 1px 7px;
-      border-radius: 999px;
-      margin: 0 auto 5px;
-      background: var(--badge-ok-bg);
-      border: 1px solid var(--badge-ok-bd);
-      color: var(--badge-ok-tx);
-    }
-    .day-badge-dot {
-      width: 5px;
-      height: 5px;
-      border-radius: 50%;
-      background: currentColor;
-    }
     .day-hi-lo { font-size: 0.86rem; display: flex; justify-content: center; gap: 6px; }
     .day-hi { font-weight: 600; color: var(--text); }
     .day-lo { color: var(--muted); }
@@ -909,9 +889,6 @@
         if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
         if (data.forecasts && data.forecasts[mode]) {
           state.forecasts[mode] = data.forecasts[mode];
-          if (data.official_daily_forecast && state.core && !state.core.official_daily_forecast) {
-            state.core.official_daily_forecast = data.official_daily_forecast;
-          }
           setNote("");
           return true;
         }
@@ -1009,7 +986,7 @@
 
       const step = defaultStep(getChartSteps());
       const src = getDaySummarySource();
-      const summary = src ? getDayHiLo(src, todayIstStr()) : { hi: null, lo: null, hasObserved: false };
+      const summary = src ? getDayHiLo(src, todayIstStr()) : { hi: null, lo: null };
       popup.setContent(
         `<strong>${esc(loc.label)}</strong><br>`
         + (step
@@ -1018,7 +995,7 @@
         + (summary.hi != null && summary.lo != null
           ? `Today: high ${fmtTemp(summary.hi)}° / low ${fmtTemp(summary.lo)}°<br>`
           : "")
-        + `<span class="popup-badge">${summary.hasObserved ? "Observed + Forecast" : "Forecast"}</span>`
+        + `<span class="popup-badge">Forecast</span>`
       );
     }
 
@@ -1357,6 +1334,13 @@
         return;
       }
       const today = todayIstStr();
+      // IMD can keep returning an old bulletin; say so instead of showing nothing.
+      if (!w.days.some((d) => d.date >= today)) {
+        strip.className = "alert-strip show" + (strip.classList.contains("expanded") ? " expanded" : "");
+        $("alertSummary").textContent = `IMD district warnings are out of date (issued ${w.issued_ist})`;
+        $("alertBody").innerHTML = `<div class="alert-row">No current warning information. Check mausam.imd.gov.in.</div>`;
+        return;
+      }
       const active = w.days.filter((d) => d.date >= today && d.color !== "GREEN");
       if (!active.length) {
         strip.className = "alert-strip";
@@ -1395,9 +1379,7 @@
       `;
 
       if (step) {
-        const fcst = state.forecasts[state.mode];
-        const tag = fcst?.calibrated_with_imd_city ? "IMD Calibrated" : "Forecast";
-        $("heroTime").textContent = `${dayFullName(step.date)}, ${step.short_time} · ${tag}`;
+        $("heroTime").textContent = `${dayFullName(step.date)}, ${step.short_time} · Forecast`;
         $("heroCond").textContent = cond.label;
       } else {
         $("heroTime").textContent = "Unavailable";
@@ -1545,10 +1527,8 @@
       }).sort((a, b) => Date.parse(a.iso_ist) - Date.parse(b.iso_ist));
     }
 
-    // Reconcile daily High/Low: protect against uncorrected 1-hr lows, apply IMD City calibration,
-    // and merge today's local ground-station observations (<= 25 km).
+    // Forecast values only: station readings cover the past 24 hours, so they are shown separately.
     function getDayHiLo(src, date) {
-      const today = todayIstStr();
       const daySteps = getDaySteps(src, date);
       const allTemps = daySteps.map((s) => s.temp_c).filter((v) => v != null);
 
@@ -1565,29 +1545,7 @@
         }
       }
 
-      // Use IMD's official forecaster-calibrated daily high/low when available
-      const official = state.core?.official_daily_forecast?.days?.[date];
-      if (official) {
-        if (official.max_c != null) hi = official.max_c;
-        if (official.min_c != null) lo = official.min_c;
-      }
-
-      // Merge verified local ground-station extremes into today's card so it never contradicts reality
-      const obs = state.core?.live_station_observation;
-      const isLocalStation = !!(obs && (obs.is_local ?? (obs.distance_km != null && obs.distance_km <= 25)));
-      let hasObserved = false;
-      if (date === today && isLocalStation) {
-        if (obs.last_24h_max_c != null) {
-          hi = hi != null ? Math.max(hi, obs.last_24h_max_c) : obs.last_24h_max_c;
-          hasObserved = true;
-        }
-        if (obs.last_24h_min_c != null) {
-          lo = lo != null ? Math.min(lo, obs.last_24h_min_c) : obs.last_24h_min_c;
-          hasObserved = true;
-        }
-      }
-
-      return { hi, lo, hasObserved, daySteps };
+      return { hi, lo, daySteps };
     }
 
     function renderDayCards() {
@@ -1612,7 +1570,7 @@
         .slice(0, 8);
 
       strip.innerHTML = entries.map(([date, list, info]) => {
-        const { hi, lo, hasObserved, daySteps } = info;
+        const { hi, lo, daySteps } = info;
         const totalRain = list.reduce((a, b) => a + (b.rain_mm || 0), 0);
         const midday = daySteps.find((s) => s.hour >= 11 && s.hour <= 15) || daySteps[0];
         const repStep = { ...midday, rain_mm: totalRain >= 1 ? totalRain : midday.rain_mm };
@@ -1622,7 +1580,6 @@
           <button class="day-tile ${date === state.selectedDate ? "active" : ""}" data-date="${esc(date)}">
             <div class="day-name">${esc(dayShortName(date))}</div>
             <div class="day-icon">${weatherSvg(cond.icon, 40)}</div>
-            ${hasObserved ? `<div class="day-badge"><span class="day-badge-dot"></span>Observed</div>` : ""}
             <div class="day-hi-lo">
               <span class="day-hi">${fmtTemp(hi, 0)}°</span>
               <span class="day-lo">${fmtTemp(lo, 0)}°</span>
@@ -1688,11 +1645,8 @@
       const isOlder = fcst && Object.values(state.forecasts)
         .some((f) => f.is_imd === fcst.is_imd && runKey(f) > runKey(fcst));
       const older = isOlder ? `<strong>Older forecast than other views</strong>` : "";
-      const calNote = fcst?.calibrated_with_imd_city
-        ? ` · Calibrated (IMD ${esc(fcst.calibration_station)})`
-        : "";
       $("sourceTag").innerHTML = fcst
-        ? `${dot}<span>${esc(fcst.source)}${calNote} · Grid (${fcst.grid_lat}, ${fcst.grid_lon}) · Run ${esc(fcst.model_run_ist)}</span>${older}`
+        ? `${dot}<span>${esc(fcst.source)} · Grid (${fcst.grid_lat}, ${fcst.grid_lon}) · Run ${esc(fcst.model_run_ist)}</span>${older}`
         : `<span>IMD MausamGram &amp; WIS 2.0</span>`;
 
       const obs = state.core?.live_station_observation;
