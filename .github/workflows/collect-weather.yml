@@ -1,0 +1,40 @@
+name: Collect Jorhat weather
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "30 3 * * *"   # 9:00 AM IST, after the morning station reading
+    - cron: "30 12 * * *"  # 6:00 PM IST, evening forecast for the next days
+
+permissions:
+  contents: write
+
+jobs:
+  collect:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # The log lives on its own branch so it never redeploys the website's main branch.
+      - name: Open the log branch
+        run: |
+          if git ls-remote --exit-code --heads origin weather-log; then
+            git fetch --depth=1 origin weather-log
+            git worktree add -B weather-log ../log FETCH_HEAD
+          else
+            git worktree add --detach ../log
+            cd ../log && git checkout --orphan weather-log && git rm -rqf .
+          fi
+      - name: Collect
+        id: collect
+        continue-on-error: true
+        run: python collector/collect.py ../log/jorhat_log.csv
+      - name: Save the log
+        run: |
+          cd ../log
+          [ -f jorhat_log.csv ] || exit 0
+          git add jorhat_log.csv
+          git -c user.name=weather-bot -c user.email=weather-bot@users.noreply.github.com commit -qm "Weather log" || exit 0
+          git push origin weather-log
+      - name: Report a failed source
+        if: steps.collect.outcome == 'failure'
+        run: exit 1
